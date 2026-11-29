@@ -63,28 +63,33 @@ func TestPebble(t *testing.T) {
 	if res.Outcome != OutcomeIssued {
 		t.Fatalf("%+v", res)
 	}
-	d, err := tlscert.Parse(sec.m["cert"])
-	if err != nil || d.Verify(name, r.Roots, time.Now()) != nil {
-		t.Fatal("issued certificate", err)
-	}
-	first := d.Leaf()
-	// The classic profile (§8.5) is 90 days; Pebble's configuration in
-	// testdata gives it that.
-	if os.Getenv("PEBBLE_PROFILE") == Classic {
-		if life := first.NotAfter.Sub(first.NotBefore); life < 89*24*time.Hour || life > 91*24*time.Hour {
-			t.Fatalf("classic profile: a lifetime of %v", life)
+	// held is the issued certificate, checked: valid, for the name alone,
+	// and with the classic profile (§8.5) 90 days (Pebble's configuration
+	// in testdata gives it that).
+	held := func(what string) *x509.Certificate {
+		t.Helper()
+		d, err := tlscert.Parse(sec.m["cert"])
+		if err != nil || d.Verify(name, r.Roots, time.Now()) != nil || !forNameAlone(d.Leaf(), name) {
+			t.Fatalf("%s: issued certificate %v", what, err)
 		}
+		if l := d.Leaf(); os.Getenv("PEBBLE_PROFILE") == Classic {
+			if life := l.NotAfter.Sub(l.NotBefore); life < 89*24*time.Hour || life > 91*24*time.Hour {
+				t.Fatalf("%s: classic profile, a lifetime of %v", what, life)
+			}
+		}
+		return d.Leaf()
 	}
+	first := held("renew")
 	if res := run(Input{Action: ActionRenew}); res.Outcome != OutcomeKept {
 		t.Fatalf("%+v", res)
 	}
 	res = run(Input{Action: ActionRekey})
-	if len(res.Revoked) != 1 || res.Revoked[0] != Serial(first) || res.Serial == Serial(first) {
+	if len(res.Revoked) != 1 || res.Revoked[0] != Serial(first) || res.Serial == Serial(first) || Serial(held("rekey")) != res.Serial {
 		t.Fatalf("rekey %+v", res)
 	}
 	run(Input{Action: ActionRollover})
 	// The rolled-over key still works on the same account.
-	if res := run(Input{Action: ActionForce}); res.Outcome != OutcomeIssued || res.AccountURL != r.PinnedAccount {
+	if res := run(Input{Action: ActionForce}); res.Outcome != OutcomeIssued || res.AccountURL != r.PinnedAccount || Serial(held("force")) != res.Serial {
 		t.Fatalf("after rollover %+v", res)
 	}
 	t.Logf("account %s; certificates issued and revoked as expected", r.PinnedAccount)

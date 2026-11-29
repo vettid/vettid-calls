@@ -285,7 +285,10 @@ and `revoke` at step `cert_read`, before anything is issued or revoked.
 A held certificate that parses but does not verify for the renewer is
 still treated as current by `revoke` (the server's roots are not the
 renewer's), and `renew` replaces it. A held certificate missing from the
-list (its listing failed) is listed by the next run. The input is
+list (its listing failed) is listed by the next run if it verifies for
+the server's name alone, a check of name and chain, not of the account.
+One that does not is not listed: the run's answer and log name it as
+`unlisted`, and `revoke` (`rekey`'s too) does not reach it. The input is
 strict: an unknown field fails the invocation.
 
 | Variable | Default | Meaning |

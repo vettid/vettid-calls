@@ -74,6 +74,10 @@ type Result struct {
 	Serial     string   `json:"serial,omitempty"`  // the certificate held after the run
 	Revoked    []string `json:"revoked,omitempty"` // serials
 	NotRevoked []string `json:"not_revoked,omitempty"`
+	// Unlisted: the held certificate, unended, that is not in the list
+	// and was not added to it (it does not verify for the server's name
+	// alone); revoke, rekey's too, does not reach it.
+	Unlisted string `json:"unlisted,omitempty"`
 }
 
 // Order is an ACME order being filled.
@@ -215,6 +219,9 @@ func (r *Renewer) Run(ctx context.Context, in Input) (Result, error) {
 		if len(res.Revoked) > 0 || len(res.NotRevoked) > 0 {
 			attrs = append(attrs, "revoked", res.Revoked, "not_revoked", res.NotRevoked)
 		}
+		if res.Unlisted != "" {
+			attrs = append(attrs, "unlisted", res.Unlisted)
+		}
 		if err != nil {
 			// The step and the error's text, which never holds key
 			// material (the adapters' errors name steps and ids only).
@@ -303,14 +310,23 @@ func (r *Renewer) run(ctx context.Context, in Input, res *Result) error {
 		return fail("cert_read", err)
 	}
 	// A certificate put whose listing failed (the account put after it):
-	// list it now, so revoke can reach it. Only one that verifies for the
-	// server's name alone, as the renewer's own issuances do: anything
-	// else in the secret (put there by hand) is not this account's to
-	// revoke.
-	if l := h.leaf(); h.valid && forNameAlone(l, r.Name) && r.now().Before(l.NotAfter) && !slices.ContainsFunc(acct.Issued, l.Equal) {
-		acct.Issued = append(acct.Issued, l)
-		if err := r.putAccount(ctx, acct); err != nil {
-			return err
+	// list it now, so revoke can reach it, if it verifies for the
+	// server's name alone, as the renewer's own issuances do. That checks
+	// the name and the chain, not the account: a valid certificate put in
+	// the secret by hand is listed too, and one that is not valid is not.
+	if l := h.leaf(); l != nil && r.now().Before(l.NotAfter) && !slices.ContainsFunc(acct.Issued, l.Equal) {
+		if h.valid && forNameAlone(l, r.Name) {
+			acct.Issued = append(acct.Issued, l)
+			if err := r.putAccount(ctx, acct); err != nil {
+				return err
+			}
+		} else {
+			// Not silently: revoke, and so rekey, will not reach it.
+			res.Unlisted = Serial(l)
+			if r.Log != nil {
+				r.Log.Warn("calls-renewer", "action", in.Action, "unlisted", res.Unlisted,
+					"why", "the held certificate does not verify for the server's name alone, so it is not listed and revoke does not reach it")
+			}
 		}
 	}
 	switch in.Action {
