@@ -303,8 +303,11 @@ func (r *Renewer) run(ctx context.Context, in Input, res *Result) error {
 		return fail("cert_read", err)
 	}
 	// A certificate put whose listing failed (the account put after it):
-	// list it now, so revoke can reach it.
-	if l := h.leaf(); l != nil && r.now().Before(l.NotAfter) && !slices.ContainsFunc(acct.Issued, l.Equal) {
+	// list it now, so revoke can reach it. Only one that verifies for the
+	// server's name alone, as the renewer's own issuances do: anything
+	// else in the secret (put there by hand) is not this account's to
+	// revoke.
+	if l := h.leaf(); h.valid && forNameAlone(l, r.Name) && r.now().Before(l.NotAfter) && !slices.ContainsFunc(acct.Issued, l.Equal) {
 		acct.Issued = append(acct.Issued, l)
 		if err := r.putAccount(ctx, acct); err != nil {
 			return err
@@ -464,8 +467,7 @@ func (r *Renewer) issue(ctx context.Context, client ACME, acct *Account, res *Re
 	if err := d.Verify(r.Name, r.Roots, r.now()); err != nil {
 		return nil, fail("verify", err)
 	}
-	// For the server's name alone (§8.5): no other name, address or URI.
-	if l := d.Leaf(); !slices.Equal(l.DNSNames, []string{r.Name}) || len(l.IPAddresses) > 0 || len(l.EmailAddresses) > 0 || len(l.URIs) > 0 {
+	if !forNameAlone(d.Leaf(), r.Name) {
 		return nil, fail("verify", errors.New("the certificate is not for the server's name alone"))
 	}
 	b, err := d.Marshal()
@@ -484,6 +486,12 @@ func (r *Renewer) issue(ctx context.Context, client ACME, acct *Account, res *Re
 		return nil, err
 	}
 	return d.Leaf(), nil
+}
+
+// forNameAlone: the leaf is for name and nothing else (§8.5): no other
+// name, address, email or URI.
+func forNameAlone(l *x509.Certificate, name string) bool {
+	return slices.Equal(l.DNSNames, []string{name}) && len(l.IPAddresses) == 0 && len(l.EmailAddresses) == 0 && len(l.URIs) == 0
 }
 
 func (r *Renewer) answer(ctx context.Context, client ACME, authz, record string, ch *Challenge) error {

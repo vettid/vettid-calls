@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-lambda-go/lambda"
 
@@ -92,6 +94,35 @@ func TestStrictInput(t *testing.T) {
 	if _, err := h.Invoke(context.Background(), []byte(`{"action":"delete"}`)); err == nil || ran == 0 {
 		t.Fatal("a known field did not reach the renewer")
 	}
+}
+
+// The metrics put after a run is bounded: a sink that hangs does not hold
+// the invocation past flushTimeout.
+func TestFlushTimeout(t *testing.T) {
+	defer func(d time.Duration) { flushTimeout = d }(flushTimeout)
+	flushTimeout = 50 * time.Millisecond
+	reg := metrics.New("test", nil)
+	r := &renewer.Renewer{Name: "turn.staging.vettid.org", CertSecret: "c", AccountSecret: "a", Metrics: reg, Secrets: nilSecrets{}}
+	sink := &hangingSink{}
+	start := time.Now()
+	if _, err := handler(r, reg, sink, slog.New(slog.DiscardHandler))(context.Background(), renewer.Input{Action: "delete"}); err == nil {
+		t.Fatal("no error")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("the handler took %v", d)
+	}
+	if !sink.hadDeadline || !sink.ended {
+		t.Fatalf("%+v", sink)
+	}
+}
+
+type hangingSink struct{ hadDeadline, ended bool }
+
+func (s *hangingSink) Put(ctx context.Context, _ string, _ time.Time, _ []metrics.Datum) error {
+	_, s.hadDeadline = ctx.Deadline()
+	<-ctx.Done()
+	s.ended = true
+	return ctx.Err()
 }
 
 type countingSecrets struct{ n *int }

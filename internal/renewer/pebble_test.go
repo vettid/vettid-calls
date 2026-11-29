@@ -68,6 +68,13 @@ func TestPebble(t *testing.T) {
 		t.Fatal("issued certificate", err)
 	}
 	first := d.Leaf()
+	// The classic profile (§8.5) is 90 days; Pebble's configuration in
+	// testdata gives it that.
+	if os.Getenv("PEBBLE_PROFILE") == Classic {
+		if life := first.NotAfter.Sub(first.NotBefore); life < 89*24*time.Hour || life > 91*24*time.Hour {
+			t.Fatalf("classic profile: a lifetime of %v", life)
+		}
+	}
 	if res := run(Input{Action: ActionRenew}); res.Outcome != OutcomeKept {
 		t.Fatalf("%+v", res)
 	}
