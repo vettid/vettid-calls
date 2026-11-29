@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"sync/atomic"
 	"time"
 )
@@ -28,6 +29,10 @@ type CA struct {
 type Opts struct {
 	NotBefore, NotAfter time.Time        // default: an hour ago, 90 days on
 	Usage               x509.ExtKeyUsage // default server auth
+	// ExtraNames and IPs are added to the leaf's names (a CA that signs
+	// more than was asked).
+	ExtraNames []string
+	IPs        []net.IP
 }
 
 func must[T any](v T, err error) T {
@@ -92,8 +97,8 @@ func (c *CA) Leaf(name string, o Opts) *Leaf {
 		o.Usage = x509.ExtKeyUsageServerAuth
 	}
 	k := key()
-	tpl := &x509.Certificate{Subject: pkix.Name{CommonName: name}, DNSNames: []string{name}, NotBefore: o.NotBefore,
-		NotAfter: o.NotAfter, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{o.Usage}}
+	tpl := &x509.Certificate{Subject: pkix.Name{CommonName: name}, DNSNames: append([]string{name}, o.ExtraNames...), IPAddresses: o.IPs,
+		NotBefore: o.NotBefore, NotAfter: o.NotAfter, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{o.Usage}}
 	return &Leaf{Cert: sign(tpl, c.Inter, &k.PublicKey, c.interKey), Key: k, CA: c}
 }
 
@@ -127,7 +132,7 @@ func (c *CA) SignCSR(der []byte, o Opts) *x509.Certificate {
 	if o.NotAfter.IsZero() {
 		o.NotAfter = now.Add(90 * 24 * time.Hour)
 	}
-	tpl := &x509.Certificate{Subject: req.Subject, DNSNames: req.DNSNames, NotBefore: o.NotBefore, NotAfter: o.NotAfter,
+	tpl := &x509.Certificate{Subject: req.Subject, DNSNames: append(req.DNSNames, o.ExtraNames...), IPAddresses: o.IPs, NotBefore: o.NotBefore, NotAfter: o.NotAfter,
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	return sign(tpl, c.Inter, req.PublicKey, c.interKey)
 }

@@ -26,11 +26,26 @@ type fakeCA struct {
 	orders    int
 	accepted  int
 	revoked   [][]byte
-	failAt    string // a method name that fails
+	failAt    string // a method name that fails; "RolloverLost": the CA switches keys, then the call fails
 	lifetime  time.Duration
 	rolled    crypto.Signer
+	rollovers int
 	lastKey   crypto.Signer
 	challenge string
+	// acctKey is the key the CA holds for the account.
+	acctKey crypto.Signer
+	// csrKeys are the issued certificates' public keys, in order.
+	csrKeys []crypto.PublicKey
+	// extra is signed into every leaf beyond what was asked.
+	extra certtest.Opts
+	// block makes WaitAuthorization wait for the run's end.
+	block bool
+}
+
+type pubKey interface{ Equal(crypto.PublicKey) bool }
+
+func sameKey(a, b crypto.Signer) bool {
+	return a != nil && b != nil && a.Public().(pubKey).Equal(b.Public())
 }
 
 func (f *fakeCA) client(key crypto.Signer, url string) ACME {
@@ -52,7 +67,20 @@ func (c *fakeClient) err(m string) error {
 }
 func (c *fakeClient) Register(context.Context) (string, error) {
 	c.f.regs++
-	return c.f.url, c.err("Register")
+	if err := c.err("Register"); err != nil {
+		return "", err
+	}
+	c.f.acctKey = c.key
+	return c.f.url, nil
+}
+func (c *fakeClient) KeyAccount(context.Context) (string, error) {
+	if err := c.err("KeyAccount"); err != nil {
+		return "", err
+	}
+	if sameKey(c.key, c.f.acctKey) {
+		return c.f.url, nil
+	}
+	return "", ErrNoAccount
 }
 func (c *fakeClient) Order(_ context.Context, n string) (*Order, error) {
 	if n != name {
@@ -69,18 +97,23 @@ func (c *fakeClient) Accept(context.Context, *Challenge) error {
 	c.f.accepted++
 	return c.err("Accept")
 }
-func (c *fakeClient) WaitAuthorization(context.Context, string) error {
+func (c *fakeClient) WaitAuthorization(ctx context.Context, _ string) error {
+	if c.f.block {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	return c.err("WaitAuthorization")
 }
 func (c *fakeClient) Finalize(_ context.Context, _ string, csr []byte) ([][]byte, error) {
 	if err := c.err("Finalize"); err != nil {
 		return nil, err
 	}
-	o := certtest.Opts{}
+	o := c.f.extra
 	if c.f.lifetime != 0 {
 		o.NotAfter = time.Now().Add(c.f.lifetime)
 	}
 	leaf := c.f.ca.SignCSR(csr, o)
+	c.f.csrKeys = append(c.f.csrKeys, leaf.PublicKey)
 	return [][]byte{leaf.Raw, c.f.ca.Inter.Raw}, nil
 }
 func (c *fakeClient) Revoke(_ context.Context, der []byte) error {
@@ -91,8 +124,18 @@ func (c *fakeClient) Revoke(_ context.Context, der []byte) error {
 	return nil
 }
 func (c *fakeClient) Rollover(_ context.Context, k crypto.Signer) error {
-	c.f.rolled = k
-	return c.err("Rollover")
+	c.f.rollovers++
+	if !sameKey(c.key, c.f.acctKey) {
+		return errors.New("unauthorized: not the account's key")
+	}
+	if err := c.err("Rollover"); err != nil {
+		return err
+	}
+	c.f.rolled, c.f.acctKey = k, k
+	if c.f.failAt == "RolloverLost" {
+		return errors.New("the answer was lost")
+	}
+	return nil
 }
 
 type fakeDNS struct {
@@ -100,6 +143,8 @@ type fakeDNS struct {
 	upserts int
 	deletes int
 	fail    string
+	// deleteCtxErr is the context's error when Delete was called.
+	deleteCtxErr error
 }
 
 func (d *fakeDNS) Upsert(_ context.Context, n, v string) (string, error) {
@@ -116,7 +161,8 @@ func (d *fakeDNS) WaitInSync(context.Context, string) error {
 	}
 	return nil
 }
-func (d *fakeDNS) Delete(_ context.Context, n, _ string) error {
+func (d *fakeDNS) Delete(ctx context.Context, n, _ string) error {
+	d.deleteCtxErr = ctx.Err()
 	d.deletes++
 	delete(d.records, n)
 	return nil
@@ -126,9 +172,14 @@ type fakeSecrets struct {
 	m    map[string][]byte
 	puts map[string]int
 	fail string
+	// getFail, when it says so, fails a read of id.
+	getFail func(id string) bool
 }
 
 func (s *fakeSecrets) Get(_ context.Context, id string) ([]byte, error) {
+	if s.getFail != nil && s.getFail(id) {
+		return nil, errors.New("access denied")
+	}
 	b, ok := s.m[id]
 	if !ok {
 		return nil, errors.New("no such secret")
@@ -380,10 +431,13 @@ func TestRollover(t *testing.T) {
 	before := h.account(t)
 	res := h.run(t, Input{Action: ActionRollover})
 	after := h.account(t)
-	type pub interface{ Equal(crypto.PublicKey) bool }
-	if res.Outcome != OutcomeKept || after.URL != before.URL || h.ca.rolled == nil ||
-		after.Key.Public().(pub).Equal(before.Key.Public()) || !after.Key.Public().(pub).Equal(h.ca.rolled.Public()) {
+	if res.Outcome != OutcomeKept || after.URL != before.URL || h.ca.rolled == nil || after.Pending != nil ||
+		sameKey(after.Key, before.Key) || !sameKey(after.Key, h.ca.rolled) || !sameKey(after.Key, h.ca.acctKey) {
 		t.Fatal("rollover")
+	}
+	// The new key works: an issuance after it.
+	if res := h.run(t, Input{Action: ActionForce}); res.Outcome != OutcomeIssued {
+		t.Fatalf("%+v", res)
 	}
 }
 

@@ -41,7 +41,7 @@ func TestPebble(t *testing.T) {
 	sec := &fakeSecrets{m: map[string][]byte{"cert": []byte(`{}`), "acct": []byte(`{}`)}, puts: map[string]int{}}
 	logs := &bytes.Buffer{}
 	r := &Renewer{Name: name, CertSecret: "cert", AccountSecret: "acct", Secrets: sec, DNS: &challDNS{base: chall, hc: http.DefaultClient},
-		ACME: NewClient(dir, hc), Metrics: metrics.New("test", nil), Log: slog.New(slog.NewTextHandler(logs, nil))}
+		ACME: NewClient(dir, hc, os.Getenv("PEBBLE_PROFILE")), Metrics: metrics.New("test", nil), Log: slog.New(slog.NewTextHandler(logs, nil))}
 	ctx := context.Background()
 	run := func(in Input) Result {
 		t.Helper()

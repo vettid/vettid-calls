@@ -267,7 +267,7 @@ TURN server's certificate in the certificate secret, off the server;
 | `force` | Issues now |
 | `rekey` | Logs the serial held, issues now, puts the new certificate, then revokes every other certificate it issued that has not ended |
 | `revoke` | Issues nothing. Without `serials`: revokes every listed certificate but the current one. With `serials`: those, which must be listed; the current one only with `"current": true`. Signed with the account key, reason `keyCompromise` |
-| `rollover` | A new account key (RFC 8555 §7.3.5); the URL, and so the CAA record, stay |
+| `rollover` | A new account key (RFC 8555 §7.3.5); the URL, and so the CAA record, stay. The new key is stored as pending before the CA is asked; while one is pending every other action fails at step `account`, and the next `rollover` asks the CA which key it holds and finishes |
 
 Issuing is DNS-01: the TXT record `_acme-challenge.<name>` is written,
 waited for until Route 53 reports it `INSYNC`, answered, and deleted
@@ -279,6 +279,15 @@ action but `register` fails at step `account` unless the stored account
 is that one. A run stops at 4 minutes (the function's limit is 5) and is
 never retried by the stack.
 
+What is held decides what `renew` issues and what `revoke` may revoke, so
+a certificate secret that cannot be read fails `renew`, `force`, `rekey`
+and `revoke` at step `cert_read`, before anything is issued or revoked.
+A held certificate that parses but does not verify for the renewer is
+still treated as current by `revoke` (the server's roots are not the
+renewer's), and `renew` replaces it. A held certificate missing from the
+list (its listing failed) is listed by the next run. The input is
+strict: an unknown field fails the invocation.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `CALLS_TURN_HOST` | (required) | The certificate's one name |
@@ -286,13 +295,15 @@ never retried by the stack.
 | `CALLS_ACME_ACCOUNT_SECRET_ID` | (required) | The account secret |
 | `CALLS_ACME_ACCOUNT` | (unset) | The pinned account URL (`stagingCallsAcmeAccount`) |
 | `CALLS_ACME_DIRECTORY` | Let's Encrypt's production directory | The CA |
+| `CALLS_ACME_PROFILE` | `classic` | The orders' issuance profile; `none` asks for the CA's default |
 | `CALLS_ZONE_ID` | (required) | The hosted zone holding the name |
 | `AWS_REGION` | (required) | |
 | `CALLS_METRICS_NAMESPACE` | `vettid-calls` | e.g. `vettid-org/staging/calls` |
 
 Metrics, on every run: `renew{outcome}` (`kept`, `issued`, `registered`,
 `revoked`, `failed`) and `tls_life_left` (the held certificate's
-remaining validity, percent of its lifetime; 0 when none). Log: one line
+remaining validity, percent of its lifetime; 0 when none; not put when
+the secret could not be read). Log: one line
 per run with the action, the outcome, the account URL, the serial and,
 on a failure, the step; never a key, a token or a record value. Its
 answer carries the same and no key material.

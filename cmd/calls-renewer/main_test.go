@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-lambda-go/lambda"
+
 	"github.com/vettid/vettid-calls/internal/metrics"
 	"github.com/vettid/vettid-calls/internal/renewer"
 )
@@ -22,7 +24,13 @@ func base() map[string]string {
 
 func TestLoad(t *testing.T) {
 	c, err := load(env(base()))
-	if err != nil || c.directory != renewer.LetsEncrypt || c.pinned != "" || c.namespace != "vettid-calls" {
+	if err != nil || c.directory != renewer.LetsEncrypt || c.pinned != "" || c.namespace != "vettid-calls" || c.profile != renewer.Classic {
+		t.Fatalf("%v %+v", err, c)
+	}
+	// "none" asks for the CA's default profile (a CA without profiles).
+	m := base()
+	m["CALLS_ACME_PROFILE"] = "none"
+	if c, err := load(env(m)); err != nil || c.profile != "" {
 		t.Fatalf("%v %+v", err, c)
 	}
 	for name, mut := range map[string]func(map[string]string){
@@ -34,6 +42,7 @@ func TestLoad(t *testing.T) {
 		"bad zone":       func(m map[string]string) { m["CALLS_ZONE_ID"] = "/hostedzone/Z1" },
 		"no region":      func(m map[string]string) { delete(m, "AWS_REGION") },
 		"bad namespace":  func(m map[string]string) { m["CALLS_METRICS_NAMESPACE"] = "a b" },
+		"bad profile":    func(m map[string]string) { m["CALLS_ACME_PROFILE"] = "Classic 90" },
 	} {
 		m := base()
 		mut(m)
@@ -62,6 +71,36 @@ func TestHandler(t *testing.T) {
 		t.Fatal(string(b))
 	}
 }
+
+// The function's input is strict: a field it does not know fails the
+// invocation before anything runs, so "serial" for "serials" cannot mean
+// "every listed certificate".
+func TestStrictInput(t *testing.T) {
+	reg := metrics.New("test", nil)
+	ran := 0
+	sec := countingSecrets{n: &ran}
+	r := &renewer.Renewer{Name: "turn.staging.vettid.org", CertSecret: "c", AccountSecret: "a", Metrics: reg, Secrets: sec}
+	h := lambda.NewHandlerWithOptions(handler(r, reg, &metrics.Recorder{}, nil), lambdaOptions...)
+	for _, in := range []string{`{"action":"revoke","serial":["01"]}`, `{"action":"revoke","Serials":["01"],"current":true,"x":1}`} {
+		if _, err := h.Invoke(context.Background(), []byte(in)); err == nil {
+			t.Errorf("accepted %s", in)
+		}
+	}
+	if ran != 0 {
+		t.Fatal("the renewer ran on a refused input")
+	}
+	if _, err := h.Invoke(context.Background(), []byte(`{"action":"delete"}`)); err == nil || ran == 0 {
+		t.Fatal("a known field did not reach the renewer")
+	}
+}
+
+type countingSecrets struct{ n *int }
+
+func (c countingSecrets) Get(context.Context, string) ([]byte, error) {
+	*c.n++
+	return []byte(`{}`), nil
+}
+func (countingSecrets) Put(context.Context, string, []byte) error { return nil }
 
 type nilSecrets struct{}
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,7 +13,21 @@ import (
 	r53types "github.com/aws/aws-sdk-go-v2/service/route53/types"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
+	"github.com/aws/smithy-go"
 )
+
+// apiCode names an AWS error by its code only (never its message, which
+// can quote a request), or says the wait ended.
+func apiCode(err error) string {
+	var ae smithy.APIError
+	switch {
+	case errors.As(err, &ae):
+		return ae.ErrorCode()
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return "the run's deadline passed"
+	}
+	return "no answer"
+}
 
 // Route53TXT writes and deletes one TXT record in a hosted zone: the
 // renewer's DNS-01 record (CALLING-SERVICE 0.3.0 §8.5). Its role may
@@ -61,7 +76,12 @@ func (r *Route53TXT) WaitInSync(ctx context.Context, change string) error {
 	}
 	for {
 		out, err := r.Client.GetChange(ctx, &route53.GetChangeInput{Id: aws.String(change)})
-		if err == nil && out.ChangeInfo.Status == r53types.ChangeStatusInsync {
+		// The SDK has retried what can be retried; what is left (a right
+		// taken away, a wrong id) does not pass by waiting.
+		if err != nil {
+			return fmt.Errorf("awsx: reading the TXT record's change failed: %s", apiCode(err))
+		}
+		if out.ChangeInfo.Status == r53types.ChangeStatusInsync {
 			return nil
 		}
 		select {
@@ -76,8 +96,12 @@ func (r *Route53TXT) WaitInSync(ctx context.Context, change string) error {
 // failed) is not an error.
 func (r *Route53TXT) Delete(ctx context.Context, name, value string) error {
 	_, err := r.change(ctx, r53types.ChangeActionDelete, name, value)
+	// The SDK puts Route 53's own texts in Messages; Message is its
+	// fixed "ChangeBatch errors occurred".
 	var bad *r53types.InvalidChangeBatch
-	if errors.As(err, &bad) && strings.Contains(strings.ToLower(aws.ToString(bad.Message)), "not found") {
+	if errors.As(err, &bad) && slices.ContainsFunc(append(bad.Messages, aws.ToString(bad.Message)), func(m string) bool {
+		return strings.Contains(strings.ToLower(m), "not found")
+	}) {
 		return nil
 	}
 	if err != nil {

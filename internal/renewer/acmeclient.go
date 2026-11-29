@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/acme"
@@ -17,16 +18,24 @@ const LetsEncrypt = "https://acme-v02.api.letsencrypt.org/directory"
 // UserAgent names the client to the CA, and nothing about who runs it.
 const UserAgent = "vettid-calls-renewer"
 
+// Classic is Let's Encrypt's 90-day profile, the renewer's setting
+// (§8.5: the thresholds hold for lifetimes of 45 days or more).
+const Classic = "classic"
+
 // NewClient is the ACME adapter over golang.org/x/crypto/acme for one
-// account key; accountURL is empty before registration.
-func NewClient(directory string, hc *http.Client) func(key crypto.Signer, accountURL string) ACME {
+// account key; accountURL is empty before registration. profile is the
+// orders' issuance profile; empty asks for none (the CA's default).
+func NewClient(directory string, hc *http.Client, profile string) func(key crypto.Signer, accountURL string) ACME {
 	return func(key crypto.Signer, accountURL string) ACME {
 		return &client{c: &acme.Client{DirectoryURL: directory, Key: key, KID: acme.KeyID(accountURL),
-			UserAgent: UserAgent, HTTPClient: hc}}
+			UserAgent: UserAgent, HTTPClient: hc}, profile: profile}
 	}
 }
 
-type client struct{ c *acme.Client }
+type client struct {
+	c       *acme.Client
+	profile string
+}
 
 func (a *client) Register(ctx context.Context) (string, error) {
 	acct, err := a.c.Register(ctx, &acme.Account{}, acme.AcceptTOS)
@@ -36,8 +45,23 @@ func (a *client) Register(ctx context.Context) (string, error) {
 	return acct.URI, nil
 }
 
+func (a *client) KeyAccount(ctx context.Context) (string, error) {
+	acct, err := a.c.GetReg(ctx, "")
+	if errors.Is(err, acme.ErrNoAccount) {
+		return "", ErrNoAccount
+	}
+	if err != nil {
+		return "", errors.New("looking up the key's account failed: " + problem(err))
+	}
+	return acct.URI, nil
+}
+
 func (a *client) Order(ctx context.Context, name string) (*Order, error) {
-	o, err := a.c.AuthorizeOrder(ctx, acme.DomainIDs(name))
+	var opts []acme.OrderOption
+	if a.profile != "" {
+		opts = append(opts, acme.WithOrderIssuanceProfile(acme.ProfileName(a.profile)))
+	}
+	o, err := a.c.AuthorizeOrder(ctx, acme.DomainIDs(name), opts...)
 	if err != nil {
 		return nil, errors.New("the order failed: " + problem(err))
 	}
@@ -88,7 +112,9 @@ func (a *client) Finalize(ctx context.Context, orderURL string, csr []byte) ([][
 	if err != nil {
 		return nil, errors.New("the order did not become ready: " + problem(err))
 	}
-	der, _, err := a.c.CreateOrderCert(ctx, o.FinalizeURL, csr, true)
+	// From the order, not the finalize answer's Location header, which
+	// RFC 8555 does not require (Pebble 2.10 sends none).
+	der, _, err := a.c.CreateCertFromOrder(ctx, o, csr, true)
 	if err != nil {
 		return nil, errors.New("finalizing the order failed: " + problem(err))
 	}
@@ -117,6 +143,25 @@ func problem(err error) string {
 	var e *acme.Error
 	if errors.As(err, &e) {
 		return e.ProblemType + " (" + http.StatusText(e.StatusCode) + ")"
+	}
+	// The authorization's challenges' problems, and the order's.
+	var ae *acme.AuthorizationError
+	if errors.As(err, &ae) {
+		var ps []string
+		for _, ce := range ae.Errors {
+			ps = append(ps, problem(ce))
+		}
+		if len(ps) == 0 {
+			return "the authorization is invalid"
+		}
+		return "the authorization is invalid: " + strings.Join(ps, "; ")
+	}
+	var oe *acme.OrderError
+	if errors.As(err, &oe) {
+		if oe.Problem != nil {
+			return "the order is " + oe.Status + ": " + problem(oe.Problem)
+		}
+		return "the order is " + oe.Status
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "the run's deadline passed"

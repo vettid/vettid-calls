@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-lambda-go/lambda"
 
@@ -45,20 +46,25 @@ func buildVersion() string {
 }
 
 type config struct {
-	host, certSecret, accountSecret, pinned, directory, zoneID, region, namespace string
+	host, certSecret, accountSecret, pinned, directory, profile, zoneID, region, namespace string
 }
 
 var (
-	zoneRE = regexp.MustCompile(`^Z[A-Z0-9]{1,31}$`)
-	nsRE   = regexp.MustCompile(`^[A-Za-z0-9._/#:-]{1,255}$`)
+	zoneRE    = regexp.MustCompile(`^Z[A-Z0-9]{1,31}$`)
+	nsRE      = regexp.MustCompile(`^[A-Za-z0-9._/#:-]{1,255}$`)
+	profileRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 )
+
+// flushTimeout bounds the metrics put after a run, which runs past the
+// run's deadline.
+const flushTimeout = 10 * time.Second
 
 func load(lookup func(string) (string, bool)) (config, error) {
 	get := func(k string) string { v, _ := lookup(k); return strings.TrimSpace(v) }
 	var errs []error
 	bad := func(f string, a ...any) { errs = append(errs, fmt.Errorf(f, a...)) }
 	c := config{host: get("CALLS_TURN_HOST"), certSecret: get("CALLS_TLS_SECRET_ID"), accountSecret: get("CALLS_ACME_ACCOUNT_SECRET_ID"),
-		pinned: get("CALLS_ACME_ACCOUNT"), directory: get("CALLS_ACME_DIRECTORY"), zoneID: get("CALLS_ZONE_ID"),
+		pinned: get("CALLS_ACME_ACCOUNT"), directory: get("CALLS_ACME_DIRECTORY"), profile: get("CALLS_ACME_PROFILE"), zoneID: get("CALLS_ZONE_ID"),
 		region: get("AWS_REGION"), namespace: get("CALLS_METRICS_NAMESPACE")}
 	if err := issuer.ValidHost(c.host); err != nil {
 		bad("CALLS_TURN_HOST: %v", err)
@@ -74,6 +80,16 @@ func load(lookup func(string) (string, bool)) (config, error) {
 	}
 	if !strings.HasPrefix(c.directory, "https://") {
 		bad("CALLS_ACME_DIRECTORY must be an https URL")
+	}
+	// The issuance profile (§8.5): classic unless set; "none" asks for the
+	// CA's default (a CA without profiles).
+	switch {
+	case c.profile == "":
+		c.profile = renewer.Classic
+	case c.profile == "none":
+		c.profile = ""
+	case !profileRE.MatchString(c.profile):
+		bad("CALLS_ACME_PROFILE is not a profile name")
 	}
 	if !zoneRE.MatchString(c.zoneID) {
 		bad("CALLS_ZONE_ID must be a Route 53 hosted zone id")
@@ -107,12 +123,17 @@ func main() {
 	sink := awsx.NewCloudWatch(a)
 	r := &renewer.Renewer{Name: cfg.host, CertSecret: cfg.certSecret, AccountSecret: cfg.accountSecret, PinnedAccount: cfg.pinned,
 		Secrets: awsx.NewSecrets(a, max(tlscert.MaxDocument, renewer.MaxAccountDocument)),
-		DNS:     awsx.NewRoute53TXT(a, cfg.zoneID), ACME: renewer.NewClient(cfg.directory, renewer.HTTPClient()),
+		DNS:     awsx.NewRoute53TXT(a, cfg.zoneID), ACME: renewer.NewClient(cfg.directory, renewer.HTTPClient(), cfg.profile),
 		Metrics: reg, Log: logger}
 	logger.Info("calls-renewer started", "version", buildVersion(), "name", cfg.host, "directory", cfg.directory,
-		"pinned_account", cfg.pinned)
-	lambda.Start(handler(r, reg, sink, logger))
+		"profile", cfg.profile, "pinned_account", cfg.pinned)
+	lambda.StartWithOptions(handler(r, reg, sink, logger), lambdaOptions...)
 }
+
+// lambdaOptions: strict input. A misspelt field (say "serial") is
+// refused, never read as "not given" (which, for revoke, means every
+// listed certificate).
+var lambdaOptions = []lambda.Option{lambda.WithDisallowUnknownFields(true)}
 
 // handler runs one action and puts its metrics; an error fails the
 // invocation, which the renewer-errors alarm counts (§10). The function
@@ -120,7 +141,9 @@ func main() {
 func handler(r *renewer.Renewer, reg *metrics.Registry, sink metrics.Sink, log *slog.Logger) func(context.Context, renewer.Input) (renewer.Result, error) {
 	return func(ctx context.Context, in renewer.Input) (renewer.Result, error) {
 		res, err := r.Run(ctx, in)
-		if ferr := metrics.Flush(context.WithoutCancel(ctx), reg, sink); ferr != nil {
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
+		defer cancel()
+		if ferr := metrics.Flush(fctx, reg, sink); ferr != nil {
 			log.Error("calls-renewer: putting metrics failed")
 		}
 		if err != nil {

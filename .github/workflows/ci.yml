@@ -29,6 +29,45 @@ jobs:
       - name: build
         run: make build
 
+  pebble:
+    # The renewer's real ACME adapter (internal/renewer TestPebble) against
+    # Pebble, Let's Encrypt's test CA, with pebble-challtestsrv as its DNS
+    # for DNS-01 (CALLING-SERVICE 0.3.0 §8.5). Both images by digest (2.10.3).
+    runs-on: ubuntu-latest
+    env:
+      PEBBLE_IMAGE: ghcr.io/letsencrypt/pebble@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
+      CHALLTESTSRV_IMAGE: ghcr.io/letsencrypt/pebble-challtestsrv@sha256:0152c8cb506e2ecba2900ed47d23932e27e3e6575a7d2c8ef93c7719ee3dea4c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: start Pebble and its DNS
+        # PEBBLE_WFE_NONCEREJECT=0: no random bad nonces (a test of the
+        # adapter, not of nonce retries); PEBBLE_VA_NOSLEEP: no random
+        # validation delay.
+        run: |
+          docker network create pebble
+          docker run -d --name challtestsrv --network pebble -p 8055:8055 "$CHALLTESTSRV_IMAGE" -defaultIPv6 "" -defaultIPv4 127.0.0.1
+          docker run -d --name pebble --network pebble -p 14000:14000 -p 15000:15000 \
+            -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_WFE_NONCEREJECT=0 \
+            "$PEBBLE_IMAGE" -config test/config/pebble-config.json -dnsserver challtestsrv:8053
+          docker cp pebble:/test/certs/pebble.minica.pem "$RUNNER_TEMP/pebble.minica.pem"
+          for i in $(seq 1 30); do
+            curl -fsS --cacert "$RUNNER_TEMP/pebble.minica.pem" https://localhost:14000/dir >/dev/null && exit 0
+            sleep 1
+          done
+          docker logs pebble; docker logs challtestsrv; exit 1
+      - name: TestPebble
+        env:
+          PEBBLE_DIRECTORY: https://localhost:14000/dir
+          PEBBLE_ROOTS: https://localhost:15000
+          CHALLTESTSRV: http://localhost:8055
+        run: PEBBLE_TLS_CA="$RUNNER_TEMP/pebble.minica.pem" go test -count=1 -v -run '^TestPebble$' ./internal/renewer/ | tee pebble.log; grep -q -- '--- PASS: TestPebble' pebble.log
+      - name: logs on failure
+        if: failure()
+        run: docker logs pebble; docker logs challtestsrv
+
   gitleaks:
     # Pinned binary over the FULL history (the gitleaks-action fails on a
     # branch's first push, where there is no "before" commit).
