@@ -51,7 +51,8 @@ jobs:
           docker run -d --name challtestsrv --network pebble -p 8055:8055 "$CHALLTESTSRV_IMAGE" -defaultIPv6 "" -defaultIPv4 127.0.0.1
           docker run -d --name pebble --network pebble -p 14000:14000 -p 15000:15000 \
             -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_WFE_NONCEREJECT=0 \
-            "$PEBBLE_IMAGE" -config test/config/pebble-config.json -dnsserver challtestsrv:8053
+            -v "$PWD/internal/renewer/testdata/pebble-config.json:/config/pebble-config.json:ro" \
+            "$PEBBLE_IMAGE" -config /config/pebble-config.json -dnsserver challtestsrv:8053
           docker cp pebble:/test/certs/pebble.minica.pem "$RUNNER_TEMP/pebble.minica.pem"
           for i in $(seq 1 30); do
             curl -fsS --cacert "$RUNNER_TEMP/pebble.minica.pem" https://localhost:14000/dir >/dev/null && exit 0
@@ -63,6 +64,9 @@ jobs:
           PEBBLE_DIRECTORY: https://localhost:14000/dir
           PEBBLE_ROOTS: https://localhost:15000
           CHALLTESTSRV: http://localhost:8055
+          # The renewer's profile (§8.5), from this repository's Pebble
+          # configuration (internal/renewer/testdata), which lists it.
+          PEBBLE_PROFILE: classic
         # A skip is a failure here: the PASS line must be there.
         run: |
           PEBBLE_TLS_CA="$RUNNER_TEMP/pebble.minica.pem" go test -count=1 -v -run '^TestPebble$' ./internal/renewer/ | tee pebble.log

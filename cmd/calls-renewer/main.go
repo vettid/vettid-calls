@@ -56,8 +56,8 @@ var (
 )
 
 // flushTimeout bounds the metrics put after a run, which runs past the
-// run's deadline.
-const flushTimeout = 10 * time.Second
+// run's deadline (a variable for the test).
+var flushTimeout = 10 * time.Second
 
 func load(lookup func(string) (string, bool)) (config, error) {
 	get := func(k string) string { v, _ := lookup(k); return strings.TrimSpace(v) }

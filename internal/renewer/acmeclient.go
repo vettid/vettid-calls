@@ -63,6 +63,12 @@ func (a *client) Order(ctx context.Context, name string) (*Order, error) {
 	}
 	o, err := a.c.AuthorizeOrder(ctx, acme.DomainIDs(name), opts...)
 	if err != nil {
+		var e *acme.Error
+		// x/crypto refuses a profile the directory does not list before
+		// any request, with an unexported error; say which profile.
+		if a.profile != "" && !errors.As(err, &e) && strings.Contains(err.Error(), "profile") {
+			return nil, errors.New("the order failed: the CA does not offer the issuance profile " + a.profile)
+		}
 		return nil, errors.New("the order failed: " + problem(err))
 	}
 	return &Order{URL: o.URI, Authz: o.AuthzURLs}, nil
