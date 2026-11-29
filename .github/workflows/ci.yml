@@ -63,7 +63,10 @@ jobs:
           PEBBLE_DIRECTORY: https://localhost:14000/dir
           PEBBLE_ROOTS: https://localhost:15000
           CHALLTESTSRV: http://localhost:8055
-        run: PEBBLE_TLS_CA="$RUNNER_TEMP/pebble.minica.pem" go test -count=1 -v -run '^TestPebble$' ./internal/renewer/ | tee pebble.log; grep -q -- '--- PASS: TestPebble' pebble.log
+        # A skip is a failure here: the PASS line must be there.
+        run: |
+          PEBBLE_TLS_CA="$RUNNER_TEMP/pebble.minica.pem" go test -count=1 -v -run '^TestPebble$' ./internal/renewer/ | tee pebble.log
+          grep -q -- '--- PASS: TestPebble' pebble.log
       - name: logs on failure
         if: failure()
         run: docker logs pebble; docker logs challtestsrv
