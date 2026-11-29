@@ -30,6 +30,9 @@ type miniCA struct {
 	// account answers newAccount with onlyReturnExisting: "" is
 	// accountDoesNotExist.
 	account string
+	// orderProblem is the problem type newOrder answers (default
+	// rejectedIdentifier).
+	orderProblem string
 }
 
 func newMiniCA(t *testing.T) *miniCA {
@@ -71,7 +74,11 @@ func newMiniCA(t *testing.T) *miniCA {
 	})
 	mux.HandleFunc("/order", func(w http.ResponseWriter, r *http.Request) {
 		record(r)
-		problem(w, "urn:ietf:params:acme:error:rejectedIdentifier", 400)
+		typ := m.orderProblem
+		if typ == "" {
+			typ = "urn:ietf:params:acme:error:rejectedIdentifier"
+		}
+		problem(w, typ, 400)
 	})
 	mux.HandleFunc("/revoke", func(w http.ResponseWriter, r *http.Request) {
 		record(r)
