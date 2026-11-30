@@ -43,7 +43,9 @@ func TestParseExposition(t *testing.T) {
 	for _, bad := range []string{"", "turn_total_allocations{type=\"UDP\" 3\n",
 		"turn_total_allocations NaN\n", "turn_total_allocations -1\n", "turn_total_allocations\n",
 		// Neither stun_binding_request nor turn_total_allocations: not coturn's.
-		"turn_packet_processed 3\nstun_binding_response 2\n", "stun_binding_request x\n"} {
+		"turn_packet_processed 3\nstun_binding_response 2\n", "stun_binding_request x\n",
+		// Other series the agent reads do not mark coturn's exposition.
+		"turn_auth_credential_failures 1\n", "turn_total_traffic_sentb 5\n"} {
 		if _, err := ParseExposition(strings.NewReader(bad)); !errors.Is(err, ErrExposition) {
 			t.Errorf("%q accepted", bad)
 		}
