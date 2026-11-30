@@ -40,11 +40,58 @@ func TestParseExposition(t *testing.T) {
 	if s.Allocations != 4 || s.AuthFailures != 7 || s.STUNBindings != 40 || s.BytesSent != 1500 {
 		t.Fatalf("%+v", s)
 	}
-	for _, bad := range []string{"", "stun_binding_request 1\n", "turn_total_allocations{type=\"UDP\" 3\n",
-		"turn_total_allocations NaN\n", "turn_total_allocations -1\n", "turn_total_allocations\n"} {
+	for _, bad := range []string{"", "turn_total_allocations{type=\"UDP\" 3\n",
+		"turn_total_allocations NaN\n", "turn_total_allocations -1\n", "turn_total_allocations\n",
+		// Neither stun_binding_request nor turn_total_allocations: not coturn's.
+		"turn_packet_processed 3\nstun_binding_response 2\n", "stun_binding_request x\n",
+		// Other series the agent reads do not mark coturn's exposition.
+		"turn_auth_credential_failures 1\n", "turn_total_traffic_sentb 5\n"} {
 		if _, err := ParseExposition(strings.NewReader(bad)); !errors.Is(err, ErrExposition) {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+// freshStart is coturn 4.18.0's exposition after a start with no
+// allocation yet: no turn_total_* series at all.
+const freshStart = `# TYPE stun_binding_request counter
+stun_binding_request 0
+stun_binding_response 0
+stun_binding_error 0
+turn_packet_processed 12
+turn_ratelimit_allowed 3
+turn_ratelimit_dropped 0
+turn_udp_recvmmsg_calls 9
+turn_udp_recvmmsg_packets 12
+`
+
+// After a fresh start coturn has no allocations series until the first
+// allocation: the exposition is still coturn's, with 0 allocations, and
+// the interval's heartbeat is sent.
+func TestFreshStartExposition(t *testing.T) {
+	s, err := ParseExposition(strings.NewReader(freshStart))
+	if err != nil || s != (Scrape{}) {
+		t.Fatalf("%+v %v", s, err)
+	}
+	rec := &metrics.Recorder{}
+	a := &Agent{
+		Metrics: metrics.New("test", nil),
+		Sink:    sinkFunc(func(d []metrics.Datum) { _ = rec.Put(context.Background(), "", time.Time{}, d) }),
+		Scrape:  func(context.Context) (Scrape, error) { return ParseExposition(strings.NewReader(freshStart)) },
+	}
+	a.report(context.Background(), &running{})
+	sum := map[string]float64{}
+	for _, batch := range rec.Data {
+		for _, d := range batch {
+			k := d.Name
+			for _, dm := range d.Dims {
+				k += "{" + dm.Value + "}"
+			}
+			sum[k] += d.Value
+		}
+	}
+	if sum["heartbeat"] != 1 || sum["allocations"] != 0 || sum["agent_errors{scrape}"] != 0 {
+		t.Fatalf("%v", sum)
 	}
 }
 
