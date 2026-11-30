@@ -30,12 +30,17 @@ type Scrape struct {
 	BytesSent    float64
 }
 
-// ErrExposition is a scrape that does not parse or lacks coturn's series.
+// ErrExposition is a scrape that does not parse, or has neither of the
+// series that mark coturn's exposition (stun_binding_request or
+// turn_total_allocations).
 var ErrExposition = errors.New("turnagent: not a coturn exposition")
 
 // ParseExposition reads the Prometheus text format and sums the series
 // turn-agent uses. Lines it does not need are skipped; their labels are
-// never kept.
+// never kept. coturn leaves turn_total_allocations out until the first
+// allocation since it started, so an exposition is coturn's when it has
+// stun_binding_request (always present) or turn_total_allocations, and a
+// missing allocations series counts as 0 allocations.
 func ParseExposition(r io.Reader) (Scrape, error) {
 	var s Scrape
 	seen := false
@@ -81,7 +86,7 @@ func ParseExposition(r io.Reader) (Scrape, error) {
 			return Scrape{}, ErrExposition
 		}
 		*dst += v
-		if name == promAllocations {
+		if name == promAllocations || name == promSTUN {
 			seen = true
 		}
 	}
