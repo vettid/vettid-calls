@@ -53,7 +53,7 @@ func ParseExposition(r io.Reader) (Scrape, error) {
 			continue
 		}
 		name := line
-		if i := strings.IndexAny(line, "{ "); i >= 0 {
+		if i := strings.IndexAny(line, "{ \t"); i >= 0 {
 			name = line[:i]
 		}
 		if strings.HasPrefix(name, "turn_") || strings.HasPrefix(name, "stun_") {

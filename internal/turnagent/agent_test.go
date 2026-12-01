@@ -57,6 +57,12 @@ func TestParseExposition(t *testing.T) {
 			t.Errorf("%q refused", good)
 		}
 	}
+	// A series the agent does not read is skipped whatever its value; a
+	// tab may separate the name from the value.
+	s, err = ParseExposition(strings.NewReader("turn_ratelimit_total_buckets{bad\nturn_total_allocations\t2\n"))
+	if err != nil || s.Allocations != 2 {
+		t.Fatalf("%+v %v", s, err)
+	}
 }
 
 // freshStart is coturn 4.18.0's exposition after a start with no traffic
