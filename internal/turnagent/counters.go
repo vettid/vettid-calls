@@ -30,17 +30,18 @@ type Scrape struct {
 	BytesSent    float64
 }
 
-// ErrExposition is a scrape that does not parse, or has neither of the
-// series that mark coturn's exposition (stun_binding_request or
-// turn_total_allocations).
+// ErrExposition is a scrape that does not parse, or has no series named
+// as coturn names them (turn_ or stun_).
 var ErrExposition = errors.New("turnagent: not a coturn exposition")
 
 // ParseExposition reads the Prometheus text format and sums the series
 // turn-agent uses. Lines it does not need are skipped; their labels are
-// never kept. coturn leaves turn_total_allocations out until the first
-// allocation since it started, so an exposition is coturn's when it has
-// stun_binding_request (always present) or turn_total_allocations, and a
-// missing allocations series counts as 0 allocations.
+// never kept. coturn leaves a series out until its first event since it
+// started: after a fresh start with no traffic it has only
+// turn_ratelimit_occupied_buckets and turn_ratelimit_total_buckets, with
+// no stun_binding_* and no turn_total_*. So an exposition is coturn's
+// when it has any series whose name starts with turn_ or stun_, and a
+// series the agent reads that is missing counts as 0.
 func ParseExposition(r io.Reader) (Scrape, error) {
 	var s Scrape
 	seen := false
@@ -52,8 +53,11 @@ func ParseExposition(r io.Reader) (Scrape, error) {
 			continue
 		}
 		name := line
-		if i := strings.IndexAny(line, "{ "); i >= 0 {
+		if i := strings.IndexAny(line, "{ \t"); i >= 0 {
 			name = line[:i]
+		}
+		if strings.HasPrefix(name, "turn_") || strings.HasPrefix(name, "stun_") {
+			seen = true
 		}
 		var dst *float64
 		switch name {
@@ -86,9 +90,6 @@ func ParseExposition(r io.Reader) (Scrape, error) {
 			return Scrape{}, ErrExposition
 		}
 		*dst += v
-		if name == promAllocations || name == promSTUN {
-			seen = true
-		}
 	}
 	if err := sc.Err(); err != nil {
 		return Scrape{}, ErrExposition
