@@ -42,32 +42,37 @@ func TestParseExposition(t *testing.T) {
 	}
 	for _, bad := range []string{"", "turn_total_allocations{type=\"UDP\" 3\n",
 		"turn_total_allocations NaN\n", "turn_total_allocations -1\n", "turn_total_allocations\n",
-		// Neither stun_binding_request nor turn_total_allocations: not coturn's.
-		"turn_packet_processed 3\nstun_binding_response 2\n", "stun_binding_request x\n",
-		// Other series the agent reads do not mark coturn's exposition.
-		"turn_auth_credential_failures 1\n", "turn_total_traffic_sentb 5\n"} {
+		"stun_binding_request x\n", "turn_ratelimit_total_buckets 4\nturn_total_allocations x\n",
+		// No turn_ or stun_ series: not coturn's.
+		"# TYPE turn_total_allocations gauge\n", "process_cpu_seconds_total 3\n", "go_goroutines 7\n"} {
 		if _, err := ParseExposition(strings.NewReader(bad)); !errors.Is(err, ErrExposition) {
 			t.Errorf("%q accepted", bad)
 		}
 	}
+	// Any turn_ or stun_ series marks coturn's exposition; the series the
+	// agent reads that are missing count as 0.
+	for _, good := range []string{"turn_packet_processed 3\nstun_binding_response 2\n",
+		"turn_auth_credential_failures 1\n", "stun_binding_request 2\n"} {
+		if _, err := ParseExposition(strings.NewReader(good)); err != nil {
+			t.Errorf("%q refused", good)
+		}
+	}
 }
 
-// freshStart is coturn 4.18.0's exposition after a start with no
-// allocation yet: no turn_total_* series at all.
-const freshStart = `# TYPE stun_binding_request counter
-stun_binding_request 0
-stun_binding_response 0
-stun_binding_error 0
-turn_packet_processed 12
-turn_ratelimit_allowed 3
-turn_ratelimit_dropped 0
-turn_udp_recvmmsg_calls 9
-turn_udp_recvmmsg_packets 12
+// freshStart is coturn 4.18.0's exposition after a start with no traffic
+// yet: only the rate limiter's two series, with no stun_binding_* and no
+// turn_total_* series.
+const freshStart = `# HELP turn_ratelimit_occupied_buckets Represents the number of occupied rate limit buckets
+# TYPE turn_ratelimit_occupied_buckets gauge
+turn_ratelimit_occupied_buckets 0
+# HELP turn_ratelimit_total_buckets Represents the total number of rate limit buckets
+# TYPE turn_ratelimit_total_buckets gauge
+turn_ratelimit_total_buckets 1024
 `
 
-// After a fresh start coturn has no allocations series until the first
-// allocation: the exposition is still coturn's, with 0 allocations, and
-// the interval's heartbeat is sent.
+// After a fresh start coturn has none of the series the agent reads until
+// their first event: the exposition is still coturn's, with every value
+// 0, and the interval's heartbeat is sent.
 func TestFreshStartExposition(t *testing.T) {
 	s, err := ParseExposition(strings.NewReader(freshStart))
 	if err != nil || s != (Scrape{}) {
