@@ -2,7 +2,7 @@ module github.com/vettid/vettid-calls
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/aws/aws-lambda-go v1.54.0
